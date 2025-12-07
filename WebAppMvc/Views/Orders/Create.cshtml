@@ -1,0 +1,166 @@
+@model WebAppMvc.Models.OrderCreateViewModel
+
+@using System.Text.Json;
+@{
+    ViewData["Title"] = "Create Order";
+    var serverProduits = ViewData["Produits"] as List<WebAppMvc.Models.Produit> ?? new List<WebAppMvc.Models.Produit>();
+}
+
+<h1>Create Order</h1>
+
+<div class="row mb-3">
+    <div class="col-md-6">
+        <label for="customerName" class="form-label">Client</label>
+        <input id="customerName" class="form-control" />
+    </div>
+</div>
+
+<div class="card mb-3">
+    <div class="card-header">Ajouter des produits</div>
+    <div class="card-body">
+        <div class="row g-2 align-items-end">
+            <div class="col-md-6">
+                <label for="selectProduit" class="form-label">Produit</label>
+                <select id="selectProduit" class="form-select">
+                    <option value="">-- Choisir un produit --</option>
+@{
+    foreach (var p in serverProduits)
+    {
+        <option value="@p.Id" data-price="@p.Prix" data-stock="@p.Stock">@p.Nom - @String.Format(System.Globalization.CultureInfo.InvariantCulture, "{0:0.00}", p.Prix) € (stock: @p.Stock)</option>
+    }
+}
+                </select>
+            </div>
+            <div class="col-md-3">
+                <label for="quantity" class="form-label">Quantité</label>
+                <input type="number" id="quantity" class="form-control" min="1" value="1" />
+            </div>
+            <div class="col-md-3">
+                <button type="button" id="btnAdd" class="btn btn-primary">Ajouter au panier</button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<h4>Panier</h4>
+<table class="table table-bordered" id="cartTable">
+    <thead>
+        <tr>
+            <th>Produit</th>
+            <th>Prix</th>
+            <th>Quantité</th>
+            <th>Sous-total</th>
+            <th></th>
+        </tr>
+    </thead>
+    <tbody></tbody>
+    <tfoot>
+        <tr>
+            <td colspan="3" class="text-end"><strong>Total</strong></td>
+            <td colspan="2"><strong id="orderTotal">0.00 €</strong></td>
+        </tr>
+    </tfoot>
+</table>
+
+<div class="mt-3">
+    <button type="button" class="btn btn-success" id="btnCreate">Créer la commande</button>
+    <a asp-action="Index" class="btn btn-secondary">Annuler</a>
+</div>
+
+<div id="ajaxErrors" class="mt-3 text-danger"></div>
+
+@section Scripts {
+    <script>
+        (function(){
+            // Use JSON-serialized product list to avoid quoting issues
+            const produits = @Html.Raw(JsonSerializer.Serialize(serverProduits.Select(p => new { id = p.Id, nom = p.Nom, prix = p.Prix, stock = p.Stock })));
+
+            let cart = [];
+
+            function recalcTotal(){
+                let total = 0;
+                cart.forEach(i => total += i.price * i.quantity);
+                document.getElementById('orderTotal').textContent = total.toFixed(2) + ' €';
+            }
+
+            function renderCart(){
+                const tbody = document.querySelector('#cartTable tbody');
+                tbody.innerHTML = '';
+                cart.forEach((it, idx) => {
+                    const tr = document.createElement('tr');
+                    tr.innerHTML = `
+                        <td>${it.nom}</td>
+                        <td>${it.price.toFixed(2)} €</td>
+                        <td>${it.quantity}</td>
+                        <td>${(it.price*it.quantity).toFixed(2)} €</td>
+                        <td><button type="button" data-idx="${idx}" class="btn btn-sm btn-danger btn-remove">Supprimer</button></td>
+                    `;
+                    tbody.appendChild(tr);
+                });
+                recalcTotal();
+            }
+
+            document.getElementById('btnAdd').addEventListener('click', function(){
+                const sel = document.getElementById('selectProduit');
+                const produitId = sel.value;
+                if(!produitId){ alert('Veuillez sélectionner un produit.'); return; }
+                const q = parseInt(document.getElementById('quantity').value, 10) || 0;
+                if(q <= 0){ alert('Quantité invalide'); return; }
+                const p = produits.find(x => x.id == parseInt(produitId,10));
+                if(!p){ alert('Produit introuvable'); return; }
+                if(q > p.stock){ alert('Stock insuffisant'); return; }
+                p.stock -= q;
+                const existing = cart.find(x => x.id == p.id);
+                if(existing){ existing.quantity += q; }
+                else { cart.push({ id: p.id, nom: p.nom, price: parseFloat(p.prix), quantity: q }); }
+                renderCart();
+            });
+
+            document.addEventListener('click', function(e){
+                if(e.target && e.target.matches('.btn-remove')){
+                    const idx = parseInt(e.target.getAttribute('data-idx'), 10);
+                    const it = cart[idx];
+                    produits.find(x => x.id == it.id).stock += it.quantity;
+                    cart.splice(idx,1);
+                    renderCart();
+                }
+            });
+
+            document.getElementById('btnCreate').addEventListener('click', async function(){
+                const btn = this;
+                btn.disabled = true;
+                document.getElementById('ajaxErrors').textContent = '';
+                const customer = document.getElementById('customerName').value || '';
+                if(!customer){ alert('Nom client requis'); btn.disabled = false; return; }
+                if(cart.length === 0){ alert('Panier vide'); btn.disabled = false; return; }
+
+                const payload = { CustomerName: customer, Items: cart.map(i => ({ ProduitId: i.id, Quantity: i.quantity })) };
+
+                try{
+                    const res = await fetch('/Orders/CreateAjax', {
+                        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload)
+                    });
+                    let dataText = await res.text();
+                    try {
+                        var data = JSON.parse(dataText);
+                    } catch (e) {
+                        document.getElementById('ajaxErrors').textContent = 'Server returned invalid JSON: ' + dataText;
+                        btn.disabled = false;
+                        return;
+                    }
+
+                    if(!res.ok){
+                        document.getElementById('ajaxErrors').textContent = JSON.stringify(data);
+                        btn.disabled = false;
+                    } else {
+                        window.location.href = '/Orders/Details/' + data.orderId;
+                    }
+                } catch(err){
+                    document.getElementById('ajaxErrors').textContent = err.toString();
+                    btn.disabled = false;
+                }
+            });
+
+        })();
+    </script>
+}
